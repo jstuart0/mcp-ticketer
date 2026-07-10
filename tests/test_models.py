@@ -108,6 +108,23 @@ class TestTask:
         assert task.tags == []  # Default
         assert task.id is None  # Not set
         assert task.description is None
+        assert task.reference is None  # Not set (AIMR-150)
+
+    def test_task_reference_field(self) -> None:
+        """AIMR-150: `reference` carries a human-readable ticket reference
+        (e.g. "AIMR-146") distinct from the opaque `id`, when an adapter
+        populates it. Defaults to None for adapters that don't."""
+        task = Task(title="Test", id="86989492-f019-4163-0000-000000000000")
+        assert task.reference is None
+
+        task_with_reference = Task(
+            title="Test",
+            id="86989492-f019-4163-0000-000000000000",
+            reference="AIMR-146",
+        )
+        assert task_with_reference.reference == "AIMR-146"
+        # `id` is untouched -- it remains the machine-usable value.
+        assert task_with_reference.id == "86989492-f019-4163-0000-000000000000"
 
     def test_task_creation_full(self, sample_task_data: dict[str, Any]) -> None:
         """Test creating task with all fields."""
@@ -216,6 +233,15 @@ class TestEpic:
         # Attempting to modify frozen field should raise error
         with pytest.raises(ValidationError):
             epic.ticket_type = "task"
+
+    def test_epic_reference_field(self) -> None:
+        """AIMR-150: Epic inherits `reference` from BaseTicket (e.g. a Plane
+        project's own short identifier, such as "AIMR")."""
+        epic = Epic(title="Test")
+        assert epic.reference is None
+
+        epic_with_reference = Epic(title="Test", id="proj-1", reference="AIMR")
+        assert epic_with_reference.reference == "AIMR"
 
 
 @pytest.mark.unit

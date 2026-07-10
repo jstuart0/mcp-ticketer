@@ -46,9 +46,40 @@ def parse_plane_datetime(date_str: str | None) -> datetime | None:
         return None
 
 
+def compose_plane_reference(
+    project_identifier: str | None, sequence_id: Any
+) -> str | None:
+    """Compose a human-readable ticket reference from project + sequence data.
+
+    Plane's issue UUID (``Task.id``) is required for all further API calls
+    (get/update/delete), but it is not something a human -- or an AI persona
+    reading a tool result aloud -- should ever need to speak or type. Plane's
+    REST API separately exposes a per-project ``sequence_id`` (e.g. ``146``)
+    and the project's short ``identifier`` (e.g. ``"AIMR"``); composed
+    together they form the same readable reference Plane's own UI shows
+    (e.g. ``"AIMR-146"``).
+
+    Args:
+        project_identifier: The configured project's short identifier (e.g.
+            ``"AIMR"``), or None if it could not be resolved.
+        sequence_id: The issue's ``sequence_id`` from the Plane payload. Not
+            typed as ``int | None`` because callers pass the raw dict value
+            straight from the API response.
+
+    Returns:
+        A composed reference (e.g. ``"AIMR-146"``), or None if either input
+        is missing -- callers should fall back to the UUID `id` in that case.
+
+    """
+    if not project_identifier or sequence_id is None:
+        return None
+    return f"{project_identifier}-{sequence_id}"
+
+
 def map_plane_issue_to_task(
     issue: dict[str, Any],
     state_by_id: dict[str, dict[str, Any]] | None = None,
+    project_identifier: str | None = None,
 ) -> Task:
     """Map a Plane issue payload to a universal Task.
 
@@ -59,6 +90,12 @@ def map_plane_issue_to_task(
         issue: Plane issue payload.
         state_by_id: Optional mapping of state UUID -> state record, used to
             resolve the issue's universal state from its state group and name.
+        project_identifier: The configured project's short identifier (e.g.
+            ``"AIMR"``), used to compose a human-readable ``reference`` (e.g.
+            ``"AIMR-146"``) alongside the issue's ``sequence_id``. When not
+            provided (or when ``sequence_id`` is absent from the payload),
+            ``reference`` is left as None and callers should present the
+            UUID `id` instead.
 
     Returns:
         Task model instance.
@@ -74,6 +111,7 @@ def map_plane_issue_to_task(
     assignee = assignees[0] if assignees else None
 
     labels = issue.get("labels") or []
+    sequence_id = issue.get("sequence_id")
 
     return Task(
         id=issue.get("id"),
@@ -89,9 +127,10 @@ def map_plane_issue_to_task(
         milestone_id=issue.get("module"),
         created_at=parse_plane_datetime(issue.get("created_at")),
         updated_at=parse_plane_datetime(issue.get("updated_at")),
+        reference=compose_plane_reference(project_identifier, sequence_id),
         metadata={
             "plane_id": issue.get("id"),
-            "plane_sequence_id": issue.get("sequence_id"),
+            "plane_sequence_id": sequence_id,
             "plane_project": issue.get("project"),
             "plane_workspace": issue.get("workspace"),
             "plane_state_id": issue.get("state"),
@@ -296,6 +335,7 @@ def map_plane_project_to_epic(project: dict[str, Any]) -> Epic:
         state=TicketState.OPEN,
         created_at=parse_plane_datetime(project.get("created_at")),
         updated_at=parse_plane_datetime(project.get("updated_at")),
+        reference=project.get("identifier") or None,
         metadata={
             "plane_id": project.get("id"),
             "plane_identifier": project.get("identifier"),

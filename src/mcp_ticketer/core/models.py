@@ -367,6 +367,7 @@ class BaseTicket(BaseModel):
         tags: List of tags/labels for categorization
         created_at: Timestamp when ticket was created
         updated_at: Timestamp when ticket was last modified
+        reference: Human-readable ticket reference, when distinct from `id`
         metadata: Platform-specific data and field mappings
 
     Example:
@@ -390,6 +391,17 @@ class BaseTicket(BaseModel):
     tags: list[str] = Field(default_factory=list, description="Tags/labels")
     created_at: datetime | None = Field(None, description="Creation timestamp")
     updated_at: datetime | None = Field(None, description="Last update timestamp")
+
+    # Human-readable reference (e.g. "AIMR-146"), distinct from `id` on platforms
+    # whose opaque identifier is not itself human-readable (e.g. Plane, whose
+    # `id` is a UUID). Adapters for platforms where `id` is already a readable
+    # short code (e.g. Linear's "ENG-123", JIRA's "PROJ-123") may leave this
+    # unset -- callers should treat a missing `reference` as "use `id`
+    # instead". `id` always remains the value required for further API calls
+    # (get/update/delete); `reference` is presentation-only.
+    reference: str | None = Field(
+        None, description="Human-readable ticket reference (e.g. 'AIMR-146')"
+    )
 
     # Metadata for field mapping to different systems
     metadata: dict[str, Any] = Field(

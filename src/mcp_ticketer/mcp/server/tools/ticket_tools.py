@@ -36,6 +36,7 @@ def _build_adapter_metadata(
     adapter: BaseAdapter,
     ticket_id: str | None = None,
     is_routed: bool = False,
+    reference: str | None = None,
 ) -> dict[str, Any]:
     """Build adapter metadata for MCP responses.
 
@@ -43,6 +44,10 @@ def _build_adapter_metadata(
         adapter: The adapter that handled the operation
         ticket_id: Optional ticket ID to include in metadata
         is_routed: Whether this was routed via URL detection
+        reference: Optional human-readable ticket reference (e.g.
+            "AIMR-146"). Placed ahead of ``ticket_id`` in the returned dict
+            so a caller (or an AI persona narrating the result) reads the
+            readable reference before the opaque platform ID.
 
     Returns:
         Dictionary with adapter metadata fields
@@ -52,6 +57,9 @@ def _build_adapter_metadata(
         "adapter": adapter.adapter_type,
         "adapter_name": adapter.adapter_display_name,
     }
+
+    if reference:
+        metadata["reference"] = reference
 
     if ticket_id:
         metadata["ticket_id"] = ticket_id
@@ -668,7 +676,7 @@ async def ticket_create(
         # Build response with adapter metadata
         response = {
             "status": "completed",
-            **_build_adapter_metadata(adapter, created.id),
+            **_build_adapter_metadata(adapter, created.id, reference=created.reference),
             "ticket": created.model_dump(),
             "labels_applied": created.tags or [],
             "auto_detected": auto_detect_labels,
@@ -759,7 +767,9 @@ async def ticket_read(ticket_id: str) -> dict[str, Any]:
 
         return {
             "status": "completed",
-            **_build_adapter_metadata(adapter, ticket.id, is_routed),
+            **_build_adapter_metadata(
+                adapter, ticket.id, is_routed, reference=ticket.reference
+            ),
             "ticket": ticket.model_dump(),
         }
     except ValueError as e:
@@ -904,7 +914,9 @@ async def ticket_update(
 
         return {
             "status": "completed",
-            **_build_adapter_metadata(adapter, updated.id, is_routed),
+            **_build_adapter_metadata(
+                adapter, updated.id, is_routed, reference=updated.reference
+            ),
             "ticket": updated.model_dump(),
         }
     except Exception as e:
@@ -1006,6 +1018,9 @@ def _compact_ticket(ticket_dict: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         Compact ticket dictionary with essential fields:
+        - reference: Human-readable ticket reference (if any), listed first
+          so it's the field read/spoken first -- falls back to `id` when
+          the adapter has no separate readable reference
         - id: Ticket identifier
         - title: Ticket title
         - state: Current state (for quick status check)
@@ -1016,6 +1031,7 @@ def _compact_ticket(ticket_dict: dict[str, Any]) -> dict[str, Any]:
 
     """
     return {
+        "reference": ticket_dict.get("reference"),
         "id": ticket_dict.get("id"),
         "title": ticket_dict.get("title"),
         "state": ticket_dict.get("state"),
@@ -1215,8 +1231,12 @@ async def ticket_summary(ticket_id: str) -> dict[str, Any]:
 
         ticket = result["ticket"]
 
-        # Extract only ultra-essential fields
+        # Extract only ultra-essential fields. "reference" leads the dict --
+        # the human-readable ticket reference (e.g. "AIMR-146"), when the
+        # adapter has one -- so a caller reads/speaks that instead of the
+        # raw platform id.
         summary = {
+            "reference": ticket.get("reference"),
             "id": ticket.get("id"),
             "title": ticket.get("title"),
             "state": ticket.get("state"),
@@ -1227,7 +1247,10 @@ async def ticket_summary(ticket_id: str) -> dict[str, Any]:
         return {
             "status": "completed",
             **_build_adapter_metadata(
-                get_adapter(), ticket.get("id"), result.get("routed_from_url", False)
+                get_adapter(),
+                ticket.get("id"),
+                result.get("routed_from_url", False),
+                reference=ticket.get("reference"),
             ),
             "summary": summary,
             "token_savings": "~90% smaller than full ticket_read",

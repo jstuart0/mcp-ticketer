@@ -50,14 +50,18 @@ class TestTicketSummary:
 
             summary = result["summary"]
 
-            # Should include only 5 essential fields
+            # Should include only 6 essential fields (AIMR-150: adds
+            # "reference", the human-readable ticket reference -- None here
+            # since this Task has no adapter-populated reference)
             assert set(summary.keys()) == {
+                "reference",
                 "id",
                 "title",
                 "state",
                 "priority",
                 "assignee",
             }
+            assert summary["reference"] is None
             assert summary["id"] == "TICKET-123"
             assert summary["title"] == "Fix authentication bug"
             assert summary["state"] == "in_progress"
@@ -71,6 +75,37 @@ class TestTicketSummary:
             assert "created_at" not in summary
             assert "updated_at" not in summary
             assert "metadata" not in summary
+
+    async def test_ticket_summary_leads_with_readable_reference(self) -> None:
+        """AIMR-150: when a ticket has a readable reference (e.g. a Plane
+        issue's "AIMR-146"), the compact summary surfaces it -- as the first
+        key -- instead of only the raw platform id/UUID."""
+        plane_ticket = Task(
+            id="86989492-f019-4163-0000-000000000000",
+            title="Fix login bug",
+            state=TicketState.OPEN,
+            priority=Priority.HIGH,
+            reference="AIMR-146",
+        )
+
+        mock_adapter = AsyncMock()
+        mock_adapter.read.return_value = plane_ticket
+        mock_adapter.adapter_type = "plane"
+        mock_adapter.adapter_display_name = "Plane"
+
+        with patch(
+            "mcp_ticketer.mcp.server.tools.ticket_tools.get_adapter",
+            return_value=mock_adapter,
+        ):
+            result = await ticket_summary("86989492-f019-4163-0000-000000000000")
+
+            assert result["status"] == "completed"
+            assert result["reference"] == "AIMR-146"
+            summary = result["summary"]
+            assert summary["reference"] == "AIMR-146"
+            assert list(summary.keys())[0] == "reference"
+            # The UUID stays available (demoted), never dropped.
+            assert summary["id"] == "86989492-f019-4163-0000-000000000000"
 
     async def test_ticket_summary_includes_token_savings_info(self) -> None:
         """Test that response includes token savings information."""

@@ -15,6 +15,11 @@ from mcp_ticketer.adapters.plane.client import (
     PlaneClientError,
     normalize_instance_url,
 )
+from mcp_ticketer.adapters.plane.mappers import (
+    compose_plane_reference,
+    map_plane_issue_to_task,
+    map_plane_project_to_epic,
+)
 from mcp_ticketer.adapters.plane.types import (
     map_priority_from_plane,
     map_priority_to_plane,
@@ -78,7 +83,13 @@ def plane_adapter(plane_config):
     mock_client.post = AsyncMock()
     mock_client.patch = AsyncMock()
     mock_client.delete = AsyncMock()
-    mock_client.get_workspace = AsyncMock()
+    # Default project payload for the "/projects/{id}/" workspace-scoped
+    # lookup used to resolve the project's short identifier (e.g. "AIMR"),
+    # composed with an issue's sequence_id into a readable reference (e.g.
+    # "AIMR-42" for SAMPLE_ISSUE below). Individual tests may override this.
+    mock_client.get_workspace = AsyncMock(
+        return_value={"id": "proj-1", "identifier": "AIMR"}
+    )
     mock_client.get_paginated = AsyncMock()
     mock_client.test_connection = AsyncMock(return_value=True)
     mock_client.close = AsyncMock()
@@ -285,6 +296,8 @@ class TestCrud:
         assert result.title == "Fix login bug"
         assert result.priority == Priority.HIGH
         assert result.state == TicketState.IN_PROGRESS
+        # Composed from the project's "AIMR" identifier + sequence_id 42.
+        assert result.reference == "AIMR-42"
         # Payload posted to the issues endpoint with the resolved state
         # (IN_PROGRESS -> the project's default 'started' state).
         plane_adapter.client.post.assert_awaited()
@@ -303,6 +316,7 @@ class TestCrud:
         assert result.id == "issue-1"
         assert result.state == TicketState.IN_PROGRESS
         assert result.metadata["plane_sequence_id"] == 42
+        assert result.reference == "AIMR-42"
         plane_adapter.client.get.assert_awaited_with("/issues/issue-1/")
 
     @pytest.mark.asyncio
@@ -387,6 +401,155 @@ class TestCrud:
 
         results = await plane_adapter.search(SearchQuery(query="login"))
         assert [t.id for t in results] == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_list_tasks_by_issue_carries_reference(self, plane_adapter):
+        """list_tasks_by_issue() (sub-issues) also composes a reference."""
+        sub_issues = [
+            dict(SAMPLE_ISSUE, id="issue-2", parent="issue-1", sequence_id=43)
+        ]
+        plane_adapter.client.get_paginated.return_value = sub_issues
+
+        results = await plane_adapter.list_tasks_by_issue("issue-1")
+        assert [t.reference for t in results] == ["AIMR-43"]
+
+    @pytest.mark.asyncio
+    async def test_milestone_get_issues_inline_carries_reference(self, plane_adapter):
+        """milestone_get_issues() maps inlined issue_detail payloads too."""
+        plane_adapter.client.get_paginated.return_value = [
+            {"issue": "issue-1", "issue_detail": dict(SAMPLE_ISSUE, sequence_id=44)}
+        ]
+
+        results = await plane_adapter.milestone_get_issues("module-1")
+        assert [t.reference for t in results] == ["AIMR-44"]
+
+
+# ---------------------------------------------------------------------------
+# Readable ticket reference (AIMR-150 Phase 7)
+#
+# Plane's issue `id` is a UUID and must remain the value used for further
+# API calls (get/update/delete). Personas/tool callers should never need to
+# speak or type that UUID -- `Task.reference` (e.g. "AIMR-146") is the
+# human-readable value, composed from the project's short `identifier` and
+# the issue's `sequence_id`.
+# ---------------------------------------------------------------------------
+
+
+class TestComposePlaneReference:
+    """Pure unit tests for the mapper-level reference composition helper."""
+
+    def test_composes_project_identifier_and_sequence_id(self):
+        assert compose_plane_reference("AIMR", 146) == "AIMR-146"
+
+    def test_missing_project_identifier_returns_none(self):
+        """No project identifier resolved -> no reference (fall back to id)."""
+        assert compose_plane_reference(None, 146) is None
+
+    def test_missing_sequence_id_returns_none(self):
+        """No sequence_id in the payload -> no reference (fall back to id)."""
+        assert compose_plane_reference("AIMR", None) is None
+
+    def test_empty_project_identifier_returns_none(self):
+        assert compose_plane_reference("", 146) is None
+
+    def test_sequence_id_zero_is_not_treated_as_missing(self):
+        """sequence_id=0 is falsy but a valid value -- must not be dropped."""
+        assert compose_plane_reference("AIMR", 0) == "AIMR-0"
+
+
+class TestMapPlaneIssueToTaskReference:
+    """Mapper-level tests: does `map_plane_issue_to_task` populate `reference`?"""
+
+    def test_populates_reference_when_project_identifier_given(self):
+        task = map_plane_issue_to_task(SAMPLE_ISSUE, project_identifier="AIMR")
+        assert task.reference == "AIMR-42"
+        # The UUID id is untouched and remains the machine-usable value.
+        assert task.id == "issue-1"
+
+    def test_reference_none_when_project_identifier_not_provided(self):
+        """Degrades gracefully: no crash, reference simply stays None."""
+        task = map_plane_issue_to_task(SAMPLE_ISSUE)
+        assert task.reference is None
+        assert task.id == "issue-1"
+
+    def test_reference_none_when_sequence_id_missing_from_payload(self):
+        """An issue payload without sequence_id still maps without error."""
+        issue_without_sequence = {
+            k: v for k, v in SAMPLE_ISSUE.items() if k != "sequence_id"
+        }
+        task = map_plane_issue_to_task(
+            issue_without_sequence, project_identifier="AIMR"
+        )
+        assert task.reference is None
+        assert task.id == "issue-1"
+
+
+class TestMapPlaneProjectToEpicReference:
+    """The Epic mapped from a Plane project carries the project's own identifier."""
+
+    def test_epic_reference_is_project_identifier(self):
+        epic = map_plane_project_to_epic(
+            {"id": "proj-1", "name": "AI Meeting Room", "identifier": "AIMR"}
+        )
+        assert epic.reference == "AIMR"
+        assert epic.id == "proj-1"
+
+    def test_epic_reference_none_when_identifier_missing(self):
+        """A project payload without "identifier" degrades gracefully."""
+        epic = map_plane_project_to_epic({"id": "proj-1", "name": "No identifier"})
+        assert epic.reference is None
+        assert epic.id == "proj-1"
+
+
+class TestAdapterReferenceGracefulDegradation:
+    """The adapter must never raise when reference data is unavailable."""
+
+    @pytest.mark.asyncio
+    async def test_read_degrades_when_project_lookup_fails(self, plane_adapter):
+        """A failed project-identifier lookup still returns a usable Task."""
+        plane_adapter.client.get_workspace.side_effect = PlaneClientError("boom")
+        plane_adapter.client.get.return_value = SAMPLE_ISSUE
+
+        result = await plane_adapter.read("issue-1")
+
+        assert result is not None
+        assert result.id == "issue-1"
+        assert result.reference is None
+
+    @pytest.mark.asyncio
+    async def test_read_degrades_when_project_payload_malformed(self, plane_adapter):
+        """A non-dict / identifier-less project payload yields no reference."""
+        plane_adapter.client.get_workspace.return_value = {"id": "proj-1"}
+        plane_adapter.client.get.return_value = SAMPLE_ISSUE
+
+        result = await plane_adapter.read("issue-1")
+
+        assert result is not None
+        assert result.reference is None
+
+    @pytest.mark.asyncio
+    async def test_create_degrades_when_sequence_id_absent(self, plane_adapter):
+        """An issue payload lacking sequence_id still creates successfully."""
+        plane_adapter.client.get_paginated.return_value = []
+        plane_adapter.client.post.return_value = {
+            k: v for k, v in SAMPLE_ISSUE.items() if k != "sequence_id"
+        }
+
+        task = Task(title="No sequence id", ticket_type=TicketType.ISSUE)
+        result = await plane_adapter.create(task)
+
+        assert result.id == "issue-1"
+        assert result.reference is None
+
+    @pytest.mark.asyncio
+    async def test_project_identifier_cached_across_calls(self, plane_adapter):
+        """The project lookup happens once and is reused (mirrors _load_states)."""
+        plane_adapter.client.get.return_value = SAMPLE_ISSUE
+
+        await plane_adapter.read("issue-1")
+        await plane_adapter.read("issue-1")
+
+        assert plane_adapter.client.get_workspace.await_count == 1
 
 
 # ---------------------------------------------------------------------------

@@ -93,6 +93,8 @@ class PlaneAdapter(BaseAdapter[Task]):
         self._states_loaded = False
         self._members_loaded = False
         self._members: list[dict[str, Any]] = []
+        self._project_identifier: str | None = None
+        self._project_identifier_loaded = False
         self._initialized = False
 
         super().__init__(config)
@@ -262,6 +264,44 @@ class PlaneAdapter(BaseAdapter[Task]):
                 return str(candidate["id"])
         return str(group_states[0]["id"])
 
+    async def _load_project_identifier(self, force: bool = False) -> str | None:
+        """Load and cache the configured project's short identifier.
+
+        Plane's issue payloads carry a per-project ``sequence_id`` (e.g. 146)
+        but not the project's own short code (e.g. "AIMR"); the two are
+        combined by ``compose_plane_reference`` into a human-readable ticket
+        reference (e.g. "AIMR-146"). This is fetched once per adapter
+        instance and cached, mirroring ``_load_states``/``_load_members``.
+
+        Failure (network error, malformed payload, missing "identifier" key)
+        degrades gracefully: the cache stays unset so it retries on the next
+        call, and callers treat a None return as "no readable reference
+        available" -- the issue's UUID `id` remains fully usable regardless.
+
+        Args:
+            force: Reload even if already cached.
+
+        Returns:
+            The project's short identifier (e.g. "AIMR"), or None if it could
+            not be resolved.
+
+        """
+        if self._project_identifier_loaded and not force:
+            return self._project_identifier
+
+        try:
+            project = await self.client.get_workspace(f"/projects/{self.project_id}/")
+            identifier = (
+                project.get("identifier") if isinstance(project, dict) else None
+            )
+            self._project_identifier = str(identifier) if identifier else None
+            self._project_identifier_loaded = True
+        except Exception as e:
+            logger.warning("Failed to load Plane project identifier: %s", e)
+            self._project_identifier = None
+
+        return self._project_identifier
+
     async def _load_members(self, force: bool = False) -> list[dict[str, Any]]:
         """Load and cache the workspace members.
 
@@ -416,7 +456,11 @@ class PlaneAdapter(BaseAdapter[Task]):
 
         try:
             created = await self.client.post("/issues/", payload)
-            return map_plane_issue_to_task(created, await self._load_states())
+            return map_plane_issue_to_task(
+                created,
+                await self._load_states(),
+                await self._load_project_identifier(),
+            )
         except Exception as e:
             raise ValueError(f"Failed to create Plane issue: {e}") from e
 
@@ -436,7 +480,11 @@ class PlaneAdapter(BaseAdapter[Task]):
 
         try:
             issue = await self.client.get(f"/issues/{ticket_id}/")
-            return map_plane_issue_to_task(issue, await self._load_states())
+            return map_plane_issue_to_task(
+                issue,
+                await self._load_states(),
+                await self._load_project_identifier(),
+            )
         except Exception as e:
             logger.error("Failed to read Plane issue %s: %s", ticket_id, e)
             return None
@@ -503,7 +551,11 @@ class PlaneAdapter(BaseAdapter[Task]):
             if payload:
                 await self.client.patch(f"/issues/{ticket_id}/", payload)
             issue = await self.client.get(f"/issues/{ticket_id}/")
-            return map_plane_issue_to_task(issue, await self._load_states())
+            return map_plane_issue_to_task(
+                issue,
+                await self._load_states(),
+                await self._load_project_identifier(),
+            )
         except Exception as e:
             logger.error("Failed to update Plane issue %s: %s", ticket_id, e)
             return None
@@ -559,7 +611,11 @@ class PlaneAdapter(BaseAdapter[Task]):
             return []
 
         states = await self._load_states()
-        tasks = [map_plane_issue_to_task(issue, states) for issue in raw_issues]
+        project_identifier = await self._load_project_identifier()
+        tasks = [
+            map_plane_issue_to_task(issue, states, project_identifier)
+            for issue in raw_issues
+        ]
         tasks = self._apply_filters(tasks, filters)
 
         return tasks[offset : offset + limit]
@@ -714,7 +770,11 @@ class PlaneAdapter(BaseAdapter[Task]):
         try:
             raw = await self.client.get_paginated(f"/issues/{issue_id}/sub-issues/")
             states = await self._load_states()
-            return [map_plane_issue_to_task(issue, states) for issue in raw]
+            project_identifier = await self._load_project_identifier()
+            return [
+                map_plane_issue_to_task(issue, states, project_identifier)
+                for issue in raw
+            ]
         except Exception as e:
             logger.error("Failed to list sub-issues for %s: %s", issue_id, e)
             return []
@@ -1039,13 +1099,14 @@ class PlaneAdapter(BaseAdapter[Task]):
             return []
 
         states = await self._load_states()
+        project_identifier = await self._load_project_identifier()
         tasks: builtins.list[Task] = []
         for link in raw_links:
             # module-issues entries reference an issue by id; the issue payload
             # may be inlined under "issue_detail" or referenced via "issue".
             issue = link.get("issue_detail")
             if issue:
-                tasks.append(map_plane_issue_to_task(issue, states))
+                tasks.append(map_plane_issue_to_task(issue, states, project_identifier))
                 continue
 
             issue_id = link.get("issue") or link.get("id")

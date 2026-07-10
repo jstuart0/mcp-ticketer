@@ -78,6 +78,24 @@ class TestCompactTicketHelper:
         assert compact["assignee"] is None
         assert compact["tags"] == []
         assert compact["parent_epic"] is None
+        assert compact["reference"] is None
+
+    def test_compact_ticket_surfaces_reference_when_present(self) -> None:
+        """AIMR-150: a readable reference (e.g. Plane's "AIMR-146") leads the dict."""
+        ticket = {
+            "id": "86989492-f019-4163-0000-000000000000",
+            "title": "Plane-backed ticket",
+            "state": "open",
+            "priority": "medium",
+            "reference": "AIMR-146",
+        }
+
+        compact = _compact_ticket(ticket)
+
+        assert compact["reference"] == "AIMR-146"
+        # The keys of a dict literal are insertion-ordered; "reference" is
+        # meant to be read/spoken before the raw id.
+        assert list(compact.keys())[0] == "reference"
 
     def test_compact_ticket_handles_empty_tags(self) -> None:
         """Test that _compact_ticket defaults to empty list for missing tags."""
@@ -423,9 +441,11 @@ class TestTokenUsageReduction:
         # Compact should have significantly fewer keys
         assert len(compact_dict.keys()) < len(full_dict.keys())
 
-        # Specifically, compact should have exactly 7 keys
-        assert len(compact_dict.keys()) == 7
+        # Specifically, compact should have exactly 8 keys (AIMR-150: adds
+        # "reference", the human-readable ticket reference, e.g. "AIMR-146")
+        assert len(compact_dict.keys()) == 8
         assert set(compact_dict.keys()) == {
+            "reference",
             "id",
             "title",
             "state",

@@ -34,12 +34,15 @@ _UNSET = object()
 def _build_adapter_metadata(
     adapter: BaseAdapter,
     ticket_id: str | None = None,
+    reference: str | None = None,
 ) -> dict[str, Any]:
     """Build adapter metadata for MCP responses.
 
     Args:
         adapter: The adapter that handled the operation
         ticket_id: Optional ticket ID to include in metadata
+        reference: Optional human-readable ticket reference (e.g.
+            "AIMR-146"), placed ahead of ``ticket_id`` in the returned dict.
 
     Returns:
         Dictionary with adapter metadata fields
@@ -49,6 +52,9 @@ def _build_adapter_metadata(
         "adapter": adapter.adapter_type,
         "adapter_name": adapter.adapter_display_name,
     }
+
+    if reference:
+        metadata["reference"] = reference
 
     if ticket_id:
         metadata["ticket_id"] = ticket_id
@@ -440,7 +446,9 @@ async def ticket_hierarchy(
 
                     return {
                         "status": "completed",
-                        **_build_adapter_metadata(adapter, created.id),
+                        **_build_adapter_metadata(
+                            adapter, created.id, reference=created.reference
+                        ),
                         "epic": created.model_dump(),
                     }
                 except Exception as e:
@@ -475,7 +483,9 @@ async def ticket_hierarchy(
 
                     return {
                         "status": "completed",
-                        **_build_adapter_metadata(adapter, final_epic_id),
+                        **_build_adapter_metadata(
+                            adapter, final_epic_id, reference=epic.reference
+                        ),
                         "epic": epic.model_dump(),
                     }
                 except Exception as e:
@@ -607,7 +617,9 @@ async def ticket_hierarchy(
 
                     return {
                         "status": "completed",
-                        **_build_adapter_metadata(adapter, final_epic_id),
+                        **_build_adapter_metadata(
+                            adapter, final_epic_id, reference=updated.reference
+                        ),
                         "epic": updated.model_dump(),
                     }
                 except AttributeError as e:
@@ -859,7 +871,9 @@ async def ticket_hierarchy(
 
                     return {
                         "status": "completed",
-                        **_build_adapter_metadata(adapter, created.id),
+                        **_build_adapter_metadata(
+                            adapter, created.id, reference=created.reference
+                        ),
                         "issue": created.model_dump(),
                         "labels_applied": created.tags or [],
                         "auto_detected": auto_detect_labels,
@@ -1091,7 +1105,9 @@ async def ticket_hierarchy(
 
                     return {
                         "status": "completed",
-                        **_build_adapter_metadata(adapter, created.id),
+                        **_build_adapter_metadata(
+                            adapter, created.id, reference=created.reference
+                        ),
                         "task": created.model_dump(),
                         "labels_applied": created.tags or [],
                         "auto_detected": auto_detect_labels,
